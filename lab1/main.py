@@ -117,7 +117,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-def save_plot_classified(data: np.ndarray, title: str, a: tuple[float, float], b: tuple[float, float], 
+def save_dataset_classified(data: np.ndarray, title: str, a: tuple[float, float], b: tuple[float, float], 
                          epsilon: float, dtype, cross_func: Callable, output_dir: str = 'plots') -> None:
     out_path = Path(output_dir)
     out_path.mkdir(exist_ok=True)
@@ -144,16 +144,11 @@ def save_plot_classified(data: np.ndarray, title: str, a: tuple[float, float], b
     fig.savefig(out_path / f'dataset_{title}_{epsilon}.png', dpi=300, bbox_inches='tight')
     plt.close(fig)
 
-def save_individual_plots(points: dict[str, np.ndarray], a: tuple[float, float], b: tuple[float, float], 
-                            epsilon: float, cross_func: Callable, output_dir: str = 'plots') -> None:
-
+def save_datasets(points: dict[str, np.ndarray], output_dir: str = 'plots') -> None:
     out_path = Path(output_dir)
     out_path.mkdir(exist_ok=True)
     
     for name, data in points.items():
-        left, right, collinear = classify_points(data, a, b, epsilon, cross_func)
-        
-        # --- 1. Zapis wykresu surowego ---
         fig, ax = plt.subplots(figsize=(6, 6))
         ax.scatter(data[:, 0], data[:, 1], s=0.5, c='blue', alpha=0.5)
         ax.set_title(f'Zbiór {name}')
@@ -162,25 +157,8 @@ def save_individual_plots(points: dict[str, np.ndarray], a: tuple[float, float],
         
         fig.savefig(out_path / f'dataset_{name}_raw.png', dpi=500, bbox_inches='tight')
         plt.close(fig)
-        
-        # --- 2. Zapis wykresu po klasyfikacji ---
-        fig, ax = plt.subplots(figsize=(6, 6))
-        if len(left) > 0:
-            ax.scatter(left[:, 0], left[:, 1], s=0.5, c='green', alpha=0.5, label='Left')
-        if len(right) > 0:
-            ax.scatter(right[:, 0], right[:, 1], s=0.5, c='red', alpha=0.5, label='Right')
-        if len(collinear) > 0:
-            ax.scatter(collinear[:, 0], collinear[:, 1], s=1.5, c='black', alpha=1.0, label='Collinear')
-            
-        ax.set_title(f'Zbiór {name} — klasyfikacja')
-        ax.set_aspect('equal')
-        ax.set_box_aspect(1)
-        
-        fig.savefig(out_path / f'dataset_{name}_classified.png', dpi=300, bbox_inches='tight')
-        plt.close(fig)
 
-
-def plot(points: dict[str, np.ndarray], a: tuple[float, float], b: tuple[float, float], cross_func: Callable, epsilon: float, save:bool, output_name:str=''):
+def plot(points: dict[str, np.ndarray], a: tuple[float, float], b: tuple[float, float], cross_func: Callable, epsilon: float):
     fig, axes = plt.subplots(2, 4, figsize=(16, 8))
 
     for i, (name, data) in enumerate(points.items()):
@@ -197,11 +175,6 @@ def plot(points: dict[str, np.ndarray], a: tuple[float, float], b: tuple[float, 
     
     plt.tight_layout()
     plt.show()
-    if save:
-        out_path = Path(output_name)    
-        #out_path.mkdir(exist_ok=True)
-        fig.savefig(out_path)
-
 
 if __name__ == '__main__':
     a = (-1.0, 0.0)
@@ -209,13 +182,16 @@ if __name__ == '__main__':
     points = load_or_generate_points('data', a, b)
     methods = {'3x3': cross3x3, '2x2': cross2x2, '3x3 numpy': cross3x3_numpy, '2x2 numpy': cross2x2_numpy}
     epsilons = [1e-6, 1e-9, 1e-12]
-    #compare(points, methods, epsilons, 'results.txt', a, b)
-    #plot(points, a, b, cross2x2, 1e-12, save=False, output_name='plots/2x2e-12.png')
-    #plot_datasets(points)
-    #save_individual_plots(points, a, b, 1e-6, cross3x3, 'plots')
-    #save_plot_classified(points['b'], 'Zbiór b - klasyfikacja 2x2_numpy float64', a, b, 1e-6, np.float64, cross2x2_numpy);
-    #save_plot_classified(points['b'], 'Zbiór b - klasyfikacja 2x2_numpy float32', a, b, 1e-6, np.float32, cross2x2_numpy);
-    save_plot_classified(points['d'], 'Zbiór d - klasyfikacja 3x3 float64', a, b, 1e-12, np.float64, cross3x3)
-    save_plot_classified(points['d'], 'Zbiór d - klasyfikacja 2x2_numpy float64', a, b, 1e-12, np.float64, cross2x2_numpy)
-    save_plot_classified(points['d'], 'Zbiór d - klasyfikacja 3x3 float32', a, b, 1e-12, np.float32, cross3x3)
-    save_plot_classified(points['d'], 'Zbiór d - klasyfikacja 2x2_numpy float32', a, b, 1e-12, np.float32, cross2x2_numpy)
+
+    compare(points, methods, epsilons, 'results.txt', a, b)
+    save_datasets(points, 'plots')
+    save_dataset_classified(points['a'], 'Zbiór a - klasyfikacja 3x3 float64', a, b, 1e-6, np.float64, cross3x3);
+    save_dataset_classified(points['c'], 'Zbiór c - klasyfikacja 3x3 float64', a, b, 1e-6, np.float64, cross3x3);
+    save_dataset_classified(points['b'], 'Zbiór b - klasyfikacja 2x2_numpy float64', a, b, 1e-6, np.float64, cross2x2_numpy);
+    save_dataset_classified(points['b'], 'Zbiór b - klasyfikacja 2x2_numpy float32', a, b, 1e-6, np.float32, cross2x2_numpy);
+    save_dataset_classified(points['d'], 'Zbiór d - klasyfikacja 3x3 float64', a, b, 1e-12, np.float64, cross3x3)
+    save_dataset_classified(points['d'], 'Zbiór d - klasyfikacja 2x2_numpy float64', a, b, 1e-12, np.float64, cross2x2_numpy)
+    save_dataset_classified(points['d'], 'Zbiór d - klasyfikacja 3x3 float32', a, b, 1e-12, np.float32, cross3x3)
+    save_dataset_classified(points['d'], 'Zbiór d - klasyfikacja 2x2_numpy float32', a, b, 1e-12, np.float32, cross2x2_numpy)
+
+    plot(points, a, b, cross3x3, 1e-6)
