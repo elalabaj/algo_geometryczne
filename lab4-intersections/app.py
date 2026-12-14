@@ -5,8 +5,6 @@ import matplotlib.pyplot as plt
 from matplotlib.widgets import Button
 
 from intersections import (
-    brute_force_all_intersections,
-    brute_force_any_intersection,
     format_intersections_summary,
     generate_random_segments,
     has_x_collision,
@@ -15,11 +13,9 @@ from intersections import (
     normalize_segment,
     save_segments,
     sweep_all_intersections,
-    sweep_any_intersection,
 )
 
 DEFAULT_FILE = Path("odcinki.json")
-
 
 def _ask_save_path(initial_file: Path) -> Optional[Path]:
     root = Tk()
@@ -34,7 +30,6 @@ def _ask_save_path(initial_file: Path) -> Optional[Path]:
     )
     root.destroy()
     return Path(selected) if selected else None
-
 
 def _ask_open_path(initial_file: Path) -> Optional[Path]:
     root = Tk()
@@ -108,27 +103,6 @@ class IntersectionsGUI:
         self.status = f"Wygenerowano {len(self.segments)} odcinków."
         self.redraw()
 
-    def run_brute(self, _event=None):
-        self.intersections = brute_force_all_intersections(self.segments)
-        found_any, _ = brute_force_any_intersection(self.segments)
-        self.steps = []
-        self.step_idx = -1
-        print(f"[N^2] Czy istnieje przecięcie: {found_any}")
-        print(format_intersections_summary(self.intersections))
-        self.status = f"N^2: przecięć={len(self.intersections)} (istnieje={found_any})."
-        self.redraw()
-
-    def run_sweep_any(self, _event=None):
-        found, first, steps = sweep_any_intersection(self.segments)
-        self.steps = steps
-        self.step_idx = len(steps) - 1 if steps else -1
-        self.intersections = [first] if first else []
-        print(f"[Zamiatanie - czy istnieje] {found}")
-        if first:
-            print(format_intersections_summary([first]))
-        self.status = f"Zamiatanie (czy istnieje): {found}."
-        self.redraw()
-
     def run_sweep_all(self, _event=None):
         steps, found = sweep_all_intersections(self.segments, stop_on_first=False)
         self.steps = steps
@@ -200,11 +174,15 @@ class IntersectionsGUI:
             self.ax.set_ylim(0, 10)
 
         active_ids = set()
+        checked_ids = set()
+        step_phase = None
         current_intersections = list(self.intersections)
         newly_found = None
         if 0 <= self.step_idx < len(self.steps):
             st = self.steps[self.step_idx]
             active_ids = set(st.get("active_ids", []))
+            checked_ids = set(st.get("checked_ids", []))
+            step_phase = st.get("phase")
             current_intersections = st.get("intersections", [])
             newly_found = st.get("newly_found")
             self.ax.axvline(st["sweep_x"], color="tab:purple", linestyle="--", linewidth=1.8)
@@ -212,13 +190,29 @@ class IntersectionsGUI:
         for seg in self.segments:
             x1, y1 = seg["p1"]
             x2, y2 = seg["p2"]
+            is_checked = seg["id"] in checked_ids
             is_act = seg["id"] in active_ids
+
+            if is_checked:
+                if step_phase == "start":
+                    color, width = "tab:cyan", 4.2
+                elif step_phase == "end":
+                    color, width = "tab:orange", 4.2
+                elif step_phase == "intersection":
+                    color, width = "tab:red", 4.5
+                else:
+                    color, width = "tab:green", 4.0
+            else:
+                color = "tab:orange" if is_act else "tab:blue"
+                width = 2.2
+
             self.ax.plot(
                 [x1, x2],
                 [y1, y2],
                 marker="o",
-                color="tab:orange" if is_act else "tab:blue",
-                linewidth=2.4 if is_act else 1.6,
+                color=color,
+                linewidth=width,
+                zorder=5 if is_checked else 2,
             )
             self.ax.annotate(f"S{seg['id']}", ((x1 + x2) / 2, (y1 + y2) / 2), fontsize=8)
 
@@ -247,8 +241,6 @@ def main():
         ([0.23, 0.11, 0.18, 0.05], "Zapisz JSON...", gui.save_data),
         ([0.43, 0.11, 0.18, 0.05], "Wczytaj JSON...", gui.load_data),
         ([0.63, 0.11, 0.18, 0.05], "Wyczyść", gui.clear_all),
-        ([0.03, 0.03, 0.18, 0.05], "Brutalny N^2", gui.run_brute),
-        ([0.23, 0.03, 0.18, 0.05], "Czy przecina", gui.run_sweep_any),
         ([0.43, 0.03, 0.18, 0.05], "Wszystkie", gui.run_sweep_all),
         ([0.63, 0.03, 0.18, 0.05], "Następny krok", gui.next_step),
     ]
@@ -260,7 +252,6 @@ def main():
         buttons.append(btn)
 
     plt.show()
-
 
 if __name__ == "__main__":
     main()

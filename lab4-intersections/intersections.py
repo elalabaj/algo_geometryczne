@@ -5,7 +5,6 @@ from pathlib import Path
 
 EPS = 1e-9
 
-
 def normalize_segment(p1, p2, seg_id=None):
     a = (float(p1[0]), float(p1[1]))
     b = (float(p2[0]), float(p2[1]))
@@ -119,32 +118,6 @@ def segment_intersection_point(s1, s2):
         return min(candidates, key=lambda pt: (pt[0], pt[1]))
     return None
 
-
-def brute_force_all_intersections(segments):
-    indexed = [normalize_segment(s["p1"], s["p2"], s.get("id", i)) for i, s in enumerate(segments)]
-    results = []
-    n = len(indexed)
-    for i in range(n):
-        for j in range(i + 1, n):
-            pt = segment_intersection_point(indexed[i], indexed[j])
-            if pt is not None:
-                results.append(
-                    {
-                        "point": pt,
-                        "segments": (indexed[i], indexed[j]),
-                        "ids": (indexed[i]["id"], indexed[j]["id"]),
-                    }
-                )
-    return results
-
-
-def brute_force_any_intersection(segments):
-    found = brute_force_all_intersections(segments)
-    if found:
-        return True, found[0]
-    return False, None
-
-
 class SweepState:
     def __init__(self):
         self.items = []
@@ -217,18 +190,20 @@ def _push_event(q, seq, x, kind, s1, s2=None, pt=None):
     seq[0] += 1
 
 
-def _check_and_enqueue(s_a, s_b, sweep_x, q, seq, in_queue, duplicate_hits):
+def _check_and_enqueue(s_a, s_b, sweep_x, q, seq, in_queue, checked_ids=None):
     if s_a is None or s_b is None:
-        return
+        return None
+    if checked_ids is not None:
+        checked_ids[:] = [s_a["id"], s_b["id"]]
     pt = segment_intersection_point(s_a, s_b)
     if pt is None or pt[0] < sweep_x - EPS:
-        return
+        return None
     pkey = _pair_key(s_a, s_b)
     if pkey in in_queue:
-        duplicate_hits[pkey] = duplicate_hits.get(pkey, 1) + 1
-        return
+        return None
     in_queue.add(pkey)
     _push_event(q, seq, pt[0], "intersection", s_a, s_b, pt)
+    return pt
 
 
 def sweep_all_intersections(segments, stop_on_first=False):
@@ -241,27 +216,100 @@ def sweep_all_intersections(segments, stop_on_first=False):
 
     t_state = SweepState()
     in_queue = set()
-    duplicate_hits = {}
     intersections = []
     steps = []
 
     while q:
         x, _, _, kind, s1, s2, pt = heapq.heappop(q)
-        newly_found = None
 
         if kind == "start":
             pos = t_state.insert(s1, x)
+            steps.append(
+                {
+                    "phase": "start",
+                    "sweep_x": x,
+                    "active_ids": t_state.active_ids(),
+                    "intersections": [dict(r) for r in intersections],
+                    "newly_found": None,
+                    "msg": f"Zdarzenie: początek odcinka S{s1['id']} (x={x:.2f})",
+                    "checked_ids": [s1["id"]],
+                }
+            )
+
             above, below = t_state.neighbors_at(pos)
-            _check_and_enqueue(above, s1, x, q, seq, in_queue, duplicate_hits)
-            _check_and_enqueue(s1, below, x, q, seq, in_queue, duplicate_hits)
-            msg = f"Zdarzenie: początek odcinka S{s1['id']} (x={x:.2f})"
+            for sa, sb, relation in ((above, s1, "nad"), (s1, below, "pod")):
+                if sa is None or sb is None:
+                    continue
+                found_pt = _check_and_enqueue(sa, sb, x, q, seq, in_queue)
+                found_rec = None
+                if found_pt is not None:
+                    found_rec = {
+                        "point": found_pt,
+                        "segments": (sa, sb),
+                        "ids": (sa["id"], sb["id"]),
+                    }
+                steps.append(
+                    {
+                        "phase": "check",
+                        "sweep_x": x,
+                        "active_ids": t_state.active_ids(),
+                        "intersections": [dict(r) for r in intersections],
+                        "newly_found": found_rec,
+                        "msg": (
+                            f"Znaleziono przecięcie S{sa['id']} i S{sb['id']} "
+                            f"w ({found_pt[0]:.2f}, {found_pt[1]:.2f})"
+                            if found_pt is not None
+                            else f"Sprawdzanie pary S{sa['id']} i S{sb['id']} ({relation} nowego odcinka)"
+                        ),
+                        "checked_ids": [sa["id"], sb["id"]],
+                    }
+                )
 
         elif kind == "end":
             pos = t_state.index_of(s1)
-            above, below = t_state.neighbors_at(pos)
+            if pos >= 0:
+                above, below = t_state.neighbors_at(pos)
+            else:
+                above, below = None, None
+
+            steps.append(
+                {
+                    "phase": "end",
+                    "sweep_x": x,
+                    "active_ids": t_state.active_ids(),
+                    "intersections": [dict(r) for r in intersections],
+                    "newly_found": None,
+                    "msg": f"Zdarzenie: koniec odcinka S{s1['id']} (x={x:.2f})",
+                    "checked_ids": [s1["id"]],
+                }
+            )
+
             t_state.remove(s1)
-            _check_and_enqueue(above, below, x, q, seq, in_queue, duplicate_hits)
-            msg = f"Zdarzenie: koniec odcinka S{s1['id']} (x={x:.2f})"
+            if above is not None and below is not None:
+                found_pt = _check_and_enqueue(above, below, x, q, seq, in_queue)
+                found_rec = None
+                if found_pt is not None:
+                    found_rec = {
+                        "point": found_pt,
+                        "segments": (above, below),
+                        "ids": (above["id"], below["id"]),
+                    }
+                steps.append(
+                    {
+                        "phase": "check",
+                        "sweep_x": x,
+                        "active_ids": t_state.active_ids(),
+                        "intersections": [dict(r) for r in intersections],
+                        "newly_found": found_rec,
+                        "msg": (
+                            f"Po usunięciu S{s1['id']}: znaleziono przecięcie S{above['id']} i S{below['id']}"
+                            f"w ({found_pt[0]:.2f}, {found_pt[1]:.2f})"
+                            if found_pt is not None
+                            else f"Po usunięciu S{s1['id']}: sprawdzanie pary S{above['id']} i S{below['id']}"
+                        ),
+                        "checked_ids": [above["id"], below["id"]],
+                    }
+                )
 
         else:
             rec = {
@@ -270,7 +318,18 @@ def sweep_all_intersections(segments, stop_on_first=False):
                 "ids": (s1["id"], s2["id"]),
             }
             intersections.append(rec)
-            newly_found = rec
+
+            steps.append(
+                {
+                    "phase": "intersection",
+                    "sweep_x": x,
+                    "active_ids": t_state.active_ids(),
+                    "intersections": [dict(r) for r in intersections],
+                    "newly_found": rec,
+                    "msg": f"Nowe przecięcie: S{s1['id']} i S{s2['id']} w ({pt[0]:.2f}, {pt[1]:.2f})",
+                    "checked_ids": [s1["id"], s2["id"]],
+                }
+            )
 
             low_idx, high_idx = t_state.swap(s1, s2)
             if low_idx >= 0 and high_idx >= 0:
@@ -278,24 +337,48 @@ def sweep_all_intersections(segments, stop_on_first=False):
                 lower_seg = t_state.items[high_idx]
                 above_upper, _ = t_state.neighbors_at(low_idx)
                 _, below_lower = t_state.neighbors_at(high_idx)
-                _check_and_enqueue(above_upper, upper_seg, x, q, seq, in_queue, duplicate_hits)
-                _check_and_enqueue(lower_seg, below_lower, x, q, seq, in_queue, duplicate_hits)
 
-            msg = f"Zdarzenie: przecięcie S{s1['id']} i S{s2['id']} w ({pt[0]:.2f}, {pt[1]:.2f})"
+                for sa, sb, relation in (
+                    (above_upper, upper_seg, "nad zamienionymi"),
+                    (lower_seg, below_lower, "pod zamienionymi"),
+                ):
+                    if sa is None or sb is None:
+                        continue
+                    found_pt = _check_and_enqueue(sa, sb, x, q, seq, in_queue)
+                    found_rec = None
+                    if found_pt is not None:
+                        found_rec = {
+                            "point": found_pt,
+                            "segments": (sa, sb),
+                            "ids": (sa["id"], sb["id"]),
+                        }
+                    steps.append(
+                        {
+                            "phase": "check",
+                            "sweep_x": x,
+                            "active_ids": t_state.active_ids(),
+                            "intersections": [dict(r) for r in intersections],
+                            "newly_found": found_rec,
+                            "msg": (
+                                f"Znaleziono przecięcie S{sa['id']} i S{sb['id']} "
+                                f"w ({found_pt[0]:.2f}, {found_pt[1]:.2f})"
+                                if found_pt is not None
+                                else f"Po zamianie: sprawdzanie pary S{sa['id']} i S{sb['id']} ({relation})"
+                            ),
+                            "checked_ids": [sa["id"], sb["id"]],
+                        }
+                    )
 
-        steps.append(
-            {
-                "sweep_x": x,
-                "active_ids": t_state.active_ids(),
-                "intersections": [dict(r) for r in intersections],
-                "newly_found": newly_found,
-                "duplicate_hits": dict(duplicate_hits),
-                "msg": msg,
-            }
-        )
-
-        if stop_on_first and newly_found is not None:
+        if stop_on_first and kind == "intersection":
             break
+
+    steps.append(
+        {
+            "sweep_x": x,
+            "intersections": [dict(r) for r in intersections],
+            "msg": f"Wszyskie zdarzenia przetworzone. Liczba przecięć: {len(intersections)}",
+        }
+    )
 
     if not steps:
         steps.append(
@@ -304,18 +387,12 @@ def sweep_all_intersections(segments, stop_on_first=False):
                 "active_ids": [],
                 "intersections": [],
                 "newly_found": None,
-                "duplicate_hits": {},
                 "msg": "Brak zdarzeń.",
+                "checked_ids": [],
             }
         )
 
     return steps, intersections
-
-
-def sweep_any_intersection(segments):
-    steps, found = sweep_all_intersections(segments, stop_on_first=True)
-    has_inter = len(found) > 0
-    return has_inter, (found[0] if has_inter else None), steps
 
 
 def format_intersections_summary(intersections):
