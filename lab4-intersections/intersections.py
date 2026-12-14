@@ -1,5 +1,5 @@
+import heapq
 import json
-import math
 import random
 from pathlib import Path
 
@@ -145,146 +145,151 @@ def brute_force_any_intersection(segments):
     return False, None
 
 
-def _y_at_x(seg, x):
-    x1, y1 = seg["p1"]
-    x2, y2 = seg["p2"]
-    if abs(x2 - x1) <= EPS:
-        return min(y1, y2)
-    t = (x - x1) / (x2 - x1)
-    t = max(0.0, min(1.0, t))
-    return y1 + t * (y2 - y1)
+class SweepState:
+    def __init__(self):
+        self.items = []
 
+    def _y_at(self, seg, x):
+        x1, y1 = seg["p1"]
+        x2, y2 = seg["p2"]
+        if abs(x2 - x1) <= EPS:
+            return y1
+        return y1 + ((x - x1) / (x2 - x1)) * (y2 - y1)
 
-def _sort_active(active, x):
-    return sorted(active, key=lambda s: (_y_at_x(s, x), s["p2"][1], s["id"]))
+    def _slope(self, seg):
+        x1, y1 = seg["p1"]
+        x2, y2 = seg["p2"]
+        return (y2 - y1) / (x2 - x1)
+
+    def index_of(self, seg):
+        for i, item in enumerate(self.items):
+            if item["id"] == seg["id"]:
+                return i
+        return -1
+
+    def insert(self, seg, x):
+        key_y = self._y_at(seg, x)
+        key_slope = self._slope(seg)
+        pos = 0
+        while pos < len(self.items):
+            cur = self.items[pos]
+            cur_y = self._y_at(cur, x)
+            if cur_y > key_y + EPS:
+                pos += 1
+            elif abs(cur_y - key_y) <= EPS and self._slope(cur) > key_slope + EPS:
+                pos += 1
+            else:
+                break
+        self.items.insert(pos, seg)
+        return pos
+
+    def remove(self, seg):
+        pos = self.index_of(seg)
+        if pos >= 0:
+            self.items.pop(pos)
+        return pos
+
+    def swap(self, s1, s2):
+        i1 = self.index_of(s1)
+        i2 = self.index_of(s2)
+        if i1 >= 0 and i2 >= 0:
+            self.items[i1], self.items[i2] = self.items[i2], self.items[i1]
+            return min(i1, i2), max(i1, i2)
+        return -1, -1
+
+    def neighbors_at(self, pos):
+        above = self.items[pos - 1] if pos - 1 >= 0 else None
+        below = self.items[pos + 1] if pos + 1 < len(self.items) else None
+        return above, below
+
+    def active_ids(self):
+        return [s["id"] for s in self.items]
 
 
 def _pair_key(s1, s2):
     a, b = s1["id"], s2["id"]
-    return (a, b) if str(a) <= str(b) else (b, a)
+    return (a, b) if a < b else (b, a)
 
 
-def _point_key(pt):
-    return (round(pt[0], 6), round(pt[1], 6))
+def _push_event(q, seq, x, kind, s1, s2=None, pt=None):
+    priority = {"start": 0, "intersection": 1, "end": 2}[kind]
+    heapq.heappush(q, (x, priority, seq[0], kind, s1, s2, pt))
+    seq[0] += 1
 
 
-def sweep_any_intersection(segments):
-    steps, found = sweep_all_intersections(segments, stop_on_first=True)
-    has_inter = len(found) > 0
-    return has_inter, (found[0] if has_inter else None), steps
+def _check_and_enqueue(s_a, s_b, sweep_x, q, seq, in_queue, duplicate_hits):
+    if s_a is None or s_b is None:
+        return
+    pt = segment_intersection_point(s_a, s_b)
+    if pt is None or pt[0] < sweep_x - EPS:
+        return
+    pkey = _pair_key(s_a, s_b)
+    if pkey in in_queue:
+        duplicate_hits[pkey] = duplicate_hits.get(pkey, 1) + 1
+        return
+    in_queue.add(pkey)
+    _push_event(q, seq, pt[0], "intersection", s_a, s_b, pt)
 
 
 def sweep_all_intersections(segments, stop_on_first=False):
     indexed = [normalize_segment(s["p1"], s["p2"], s.get("id", i)) for i, s in enumerate(segments)]
-    events = []
+    q = []
+    seq = [0]
     for seg in indexed:
-        events.append({"x": seg["p1"][0], "y": seg["p1"][1], "kind": "start", "seg": seg})
-        events.append({"x": seg["p2"][0], "y": seg["p2"][1], "kind": "end", "seg": seg})
+        _push_event(q, seq, seg["p1"][0], "start", seg)
+        _push_event(q, seq, seg["p2"][0], "end", seg)
 
-    events.sort(key=lambda e: (e["x"], {"start": 0, "intersection": 1, "end": 2}[e["kind"]], e["y"]))
-
-    active = []
-    scheduled_pairs = set()
-    reported_pairs = set()
+    t_state = SweepState()
+    in_queue = set()
+    duplicate_hits = {}
     intersections = []
     steps = []
-    idx = 0
 
-    while idx < len(events):
-        ev = events[idx]
-        idx += 1
-        x = ev["x"]
-        kind = ev["kind"]
-        active = _sort_active(active, x - 1e-7 if kind == "end" else x + 1e-7)
-
+    while q:
+        x, _, _, kind, s1, s2, pt = heapq.heappop(q)
         newly_found = None
+
         if kind == "start":
-            seg = ev["seg"]
-            active.append(seg)
-            active = _sort_active(active, x + 1e-7)
-            pos = next((k for k, s in enumerate(active) if s["id"] == seg["id"]), -1)
-            neighbors = []
-            if pos - 1 >= 0:
-                neighbors.append(active[pos - 1])
-            if pos + 1 < len(active):
-                neighbors.append(active[pos + 1])
-
-            for nb in neighbors:
-                pkey = _pair_key(seg, nb)
-                if pkey not in scheduled_pairs:
-                    pt = segment_intersection_point(seg, nb)
-                    if pt is not None and pt[0] >= x - EPS:
-                        scheduled_pairs.add(pkey)
-                        events.append({"x": pt[0], "y": pt[1], "kind": "intersection", "seg": seg, "other": nb, "pt": pt})
-                        events.sort(key=lambda e: (e["x"], {"start": 0, "intersection": 1, "end": 2}[e["kind"]], e["y"]))
-
-            msg = f"Zdarzenie: początek odcinka S{seg['id']} w x={x:.2f}"
+            pos = t_state.insert(s1, x)
+            above, below = t_state.neighbors_at(pos)
+            _check_and_enqueue(above, s1, x, q, seq, in_queue, duplicate_hits)
+            _check_and_enqueue(s1, below, x, q, seq, in_queue, duplicate_hits)
+            msg = f"Zdarzenie: początek odcinka S{s1['id']} (x={x:.2f})"
 
         elif kind == "end":
-            seg = ev["seg"]
-            pos = next((k for k, s in enumerate(active) if s["id"] == seg["id"]), -1)
-            upper = active[pos - 1] if pos - 1 >= 0 else None
-            lower = active[pos + 1] if pos + 1 < len(active) else None
-            if pos >= 0:
-                active.pop(pos)
-            active = _sort_active(active, x - 1e-7)
-
-            if upper is not None and lower is not None:
-                pkey = _pair_key(upper, lower)
-                if pkey not in scheduled_pairs:
-                    pt = segment_intersection_point(upper, lower)
-                    if pt is not None and pt[0] >= x - EPS:
-                        scheduled_pairs.add(pkey)
-                        events.append({"x": pt[0], "y": pt[1], "kind": "intersection", "seg": upper, "other": lower, "pt": pt})
-                        events.sort(key=lambda e: (e["x"], {"start": 0, "intersection": 1, "end": 2}[e["kind"]], e["y"]))
-
-            msg = f"Zdarzenie: koniec odcinka S{seg['id']} w x={x:.2f}"
+            pos = t_state.index_of(s1)
+            above, below = t_state.neighbors_at(pos)
+            t_state.remove(s1)
+            _check_and_enqueue(above, below, x, q, seq, in_queue, duplicate_hits)
+            msg = f"Zdarzenie: koniec odcinka S{s1['id']} (x={x:.2f})"
 
         else:
-            s1 = ev["seg"]
-            s2 = ev["other"]
-            pt = ev["pt"]
-            active = _sort_active(active, x - 1e-7)
-            i1 = next((k for k, s in enumerate(active) if s["id"] == s1["id"]), -1)
-            i2 = next((k for k, s in enumerate(active) if s["id"] == s2["id"]), -1)
-            if i1 >= 0 and i2 >= 0:
-                active[i1], active[i2] = active[i2], active[i1]
-            active = _sort_active(active, x + 1e-7)
+            rec = {
+                "point": pt,
+                "segments": (s1, s2),
+                "ids": (s1["id"], s2["id"]),
+            }
+            intersections.append(rec)
+            newly_found = rec
 
-            pkey = _pair_key(s1, s2)
-            if pkey not in reported_pairs:
-                reported_pairs.add(pkey)
-                rec = {
-                    "point": pt,
-                    "segments": (s1, s2),
-                    "ids": (s1["id"], s2["id"]),
-                }
-                intersections.append(rec)
-                newly_found = rec
-
-            for target in (s1, s2):
-                pos = next((k for k, s in enumerate(active) if s["id"] == target["id"]), -1)
-                for adj_idx in (pos - 1, pos + 1):
-                    if 0 <= adj_idx < len(active):
-                        nb = active[adj_idx]
-                        if nb["id"] == target["id"]:
-                            continue
-                        pkey = _pair_key(target, nb)
-                        if pkey not in scheduled_pairs:
-                            npt = segment_intersection_point(target, nb)
-                            if npt is not None and npt[0] >= x - EPS:
-                                scheduled_pairs.add(pkey)
-                                events.append({"x": npt[0], "y": npt[1], "kind": "intersection", "seg": target, "other": nb, "pt": npt})
-                                events.sort(key=lambda e: (e["x"], {"start": 0, "intersection": 1, "end": 2}[e["kind"]], e["y"]))
+            low_idx, high_idx = t_state.swap(s1, s2)
+            if low_idx >= 0 and high_idx >= 0:
+                upper_seg = t_state.items[low_idx]
+                lower_seg = t_state.items[high_idx]
+                above_upper, _ = t_state.neighbors_at(low_idx)
+                _, below_lower = t_state.neighbors_at(high_idx)
+                _check_and_enqueue(above_upper, upper_seg, x, q, seq, in_queue, duplicate_hits)
+                _check_and_enqueue(lower_seg, below_lower, x, q, seq, in_queue, duplicate_hits)
 
             msg = f"Zdarzenie: przecięcie S{s1['id']} i S{s2['id']} w ({pt[0]:.2f}, {pt[1]:.2f})"
 
         steps.append(
             {
                 "sweep_x": x,
-                "active_ids": [s["id"] for s in active],
+                "active_ids": t_state.active_ids(),
                 "intersections": [dict(r) for r in intersections],
                 "newly_found": newly_found,
+                "duplicate_hits": dict(duplicate_hits),
                 "msg": msg,
             }
         )
@@ -299,11 +304,18 @@ def sweep_all_intersections(segments, stop_on_first=False):
                 "active_ids": [],
                 "intersections": [],
                 "newly_found": None,
+                "duplicate_hits": {},
                 "msg": "Brak zdarzeń.",
             }
         )
 
     return steps, intersections
+
+
+def sweep_any_intersection(segments):
+    steps, found = sweep_all_intersections(segments, stop_on_first=True)
+    has_inter = len(found) > 0
+    return has_inter, (found[0] if has_inter else None), steps
 
 
 def format_intersections_summary(intersections):
@@ -313,7 +325,3 @@ def format_intersections_summary(intersections):
         id1, id2 = item["ids"]
         lines.append(f"{idx}. ({px:.4f}, {py:.4f}) — odcinki S{id1} oraz S{id2}")
     return "\n".join(lines)
-
-
-def euclidean_dist(p1, p2):
-    return math.hypot(p1[0] - p2[0], p1[1] - p2[1])
